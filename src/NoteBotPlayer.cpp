@@ -276,6 +276,7 @@ void NoteBotPlayer::prepareTuneTargets() {
     }
     mTuneIndex = 0;
     mTunePasses = 0;
+    mTuneBackoff = 0;
     mTunePlanReady = false;
     mIsPlaying = false;
     mError.clear();
@@ -344,23 +345,18 @@ void NoteBotPlayer::tickTuning() {
             return;
         }
         if (pitch == target.pitchBefore) {
-            if (++target.verifyTicks >= 40) {
-                if (target.retryCount++ < 2) {
-                    target.awaitingUpdate = false;
-                    target.delay = 1;
-                    continue;
+            // Lag / server throttling: wait longer on each retry instead of aborting.
+            if (++target.verifyTicks >= 40 + 20 * target.retryCount) {
+                mTuneBackoff = std::min(mTuneBackoff + 1, 8);
+                target.awaitingUpdate = false;
+                if (target.retryCount++ < 5) {
+                    target.delay = 2 + target.retryCount + mTuneBackoff;
+                } else {
+                    // Don't kill the whole run; the verify pass will give it another chance.
+                    target.failed = true;
+                    target.retryCount = 0;
                 }
-                mStage = Stage::Error;
-                const auto& pos = target.pos;
-                const auto delta = pos.center() - player->getPosition();
-                const auto distance = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
-                mError = ui::format("notebot.error.tuning_ignored",
-                    "Tuning ignored at ({0},{1},{2}), distance {3}, event {4}",
-                    pos.x, pos.y, pos.z, distance,
-                    NoteBlockInteraction::noteEventPitch(pos, target.eventSerialBefore)
-                        ? ui::translate("notebot.status.event_unchanged", "unchanged")
-                        : ui::translate("notebot.status.event_none", "none"));
-                return;
+                continue;
             }
             continue;
         }
@@ -369,7 +365,7 @@ void NoteBotPlayer::tickTuning() {
         mNoteBlockManager.updateNoteBlockPitch(target.pos, pitch);
         mNoteBlockManager.markNoteBlockHit(target.pos);
         target.awaitingUpdate = false;
-        target.delay = mConfig.tuneIntervalTicks;
+        target.delay = mConfig.tuneIntervalTicks + mTuneBackoff;
     }
 
     if (mStage == Stage::Verifying) {
@@ -392,11 +388,16 @@ void NoteBotPlayer::tickTuning() {
             }
             return;
         }
-        if (++mTunePasses >= 3) {
+        if (++mTunePasses >= 6) {
             mStage = Stage::Error;
             mError = ui::translate("notebot.error.tuning_no_update",
                 "Tuning did not update the note blocks");
             return;
+        }
+        for (auto& target : mTuneTargets) {
+            target.failed = false;
+            target.retryCount = 0;
+            target.delay = 0;
         }
         mStage = Stage::Tuning;
     }
@@ -413,12 +414,20 @@ void NoteBotPlayer::tickTuning() {
         [](const TuneTarget& target) { return target.awaitingUpdate; }));
     bool rotationSet = false;
     for (auto& target : mTuneTargets) {
-        if (target.awaitingUpdate || target.remainingHits == 0) continue;
+        if (target.awaitingUpdate || target.remainingHits == 0 || target.failed) continue;
         if (target.delay > 0) {
             --target.delay;
             continue;
         }
         if (pending >= limit) continue;
+        if (!mConfig.ignoreDistanceLimit) {
+            // The server silently drops interactions beyond reach; wait for the player to come back.
+            const Vec3 eye = player->getEyePos();
+            const float dx = std::max({float(target.pos.x) - eye.x, 0.0f, eye.x - float(target.pos.x + 1)});
+            const float dy = std::max({float(target.pos.y) - eye.y, 0.0f, eye.y - float(target.pos.y + 1)});
+            const float dz = std::max({float(target.pos.z) - eye.z, 0.0f, eye.z - float(target.pos.z + 1)});
+            if (dx * dx + dy * dy + dz * dz > 25.0f) continue;
+        }
         if (!refreshTuneTarget(target, blockSource)) {
             mStage = Stage::Error;
             return;
@@ -442,7 +451,8 @@ void NoteBotPlayer::tickTuning() {
         ++pending;
     }
     mTuneIndex = 0;
-    while (mTuneIndex < mTuneTargets.size() && mTuneTargets[mTuneIndex].remainingHits == 0 &&
+    while (mTuneIndex < mTuneTargets.size() &&
+           (mTuneTargets[mTuneIndex].remainingHits == 0 || mTuneTargets[mTuneIndex].failed) &&
            !mTuneTargets[mTuneIndex].awaitingUpdate) {
         ++mTuneIndex;
     }

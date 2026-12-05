@@ -78,6 +78,7 @@ private:
         int verifyTicks = 0;
         int delay = 0;
         int retryCount = 0;
+        bool failed = false; // gave up for this pass; retried on next verify pass
     };
     enum class Stage { Ready, Tuning, Verifying, Playing, Error };
     enum class ControlRequest { None, Play, Pause, Stop };
@@ -119,6 +120,7 @@ private:
     size_t mTuneIndex = 0;
     int mVerifyDelay = 0;
     int mTunePasses = 0;
+    int mTuneBackoff = 0; // extra ticks between hits, grows when the server drops interactions
     bool mTunePlanReady = false;
     std::string mError;
     std::string mSongWarning;
