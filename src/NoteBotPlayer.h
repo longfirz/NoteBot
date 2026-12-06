@@ -78,6 +78,14 @@ private:
         int verifyTicks = 0;
         int delay = 0;
         int retryCount = 0;
+        // Dead reckoning: remaining hits are computed from what WE sent, not from the (laggy) observed pitch.
+        int anchorPitch = -1;   // pitch read while the block was quiet
+        int sent = 0;           // hits sent since anchorPitch
+        bool resync = false;    // wait until the observed pitch is quiet, then re-anchor
+        int lastPitch = -1;
+        int stable = 0;
+        int initialActorPitch = -1; // block-entity pitch when tuning started
+        bool actorLive = false;     // block-entity pitch was seen changing => it is synced and trustworthy
         bool failed = false; // gave up for this pass; retried on next verify pass
     };
     enum class Stage { Ready, Tuning, Verifying, Playing, Error };
@@ -120,6 +128,9 @@ private:
     size_t mTuneIndex = 0;
     int mVerifyDelay = 0;
     int mTunePasses = 0;
+    bool mTuneEventsSeen = false; // true once a real server note event confirmed a hit
+    int mClickCooldown = 0; // global pacing: ticks until the next tuning click may be sent (any block)
+    int mAckLatency = 0; // moving average of ticks between a hit and its ack
     int mTuneBackoff = 0; // extra ticks between hits, grows when the server drops interactions
     bool mTunePlanReady = false;
     std::string mError;

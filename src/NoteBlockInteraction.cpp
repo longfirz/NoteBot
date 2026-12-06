@@ -233,6 +233,13 @@ int NoteBlockInteraction::getNoteBlockPitch(BlockSource& blockSource, const Bloc
     return noteBlockActor->mNote;
 }
 
+int NoteBlockInteraction::getBlockEntityPitch(BlockSource& blockSource, const BlockPos& pos) {
+    if (!blockSource.hasChunk(ChunkPos(pos), false)) return -1;
+    auto* blockActor = blockSource.getBlockEntity(pos);
+    if (!blockActor || blockActor->getType() != BlockActorType::Music) return -1;
+    return static_cast<const NoteBlockActor*>(blockActor)->mNote;
+}
+
 bool NoteBlockInteraction::isNoteBlock(BlockSource& blockSource, const BlockPos& pos) {
     if (!blockSource.hasChunk(ChunkPos(pos), false)) return false;
     const Block& block = blockSource.getBlock(pos);

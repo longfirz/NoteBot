@@ -34,6 +34,8 @@
   "notebot.ui.general": "常规",
   "notebot.ui.playback_speed": "弹奏变速",
   "notebot.ui.playback_speed_tip": "弹奏或试听时的播放速度",
+  "notebot.ui.tune_click_delay": "调音点击延迟",
+  "notebot.ui.tune_click_delay_tip": "两次调音点击之间的最小间隔（游戏刻，20 刻 = 1 秒）。音符被跳过时请调高，延迟越高需要的值越大",
   "notebot.ui.tune_interval": "调音间隔",
   "notebot.ui.tune_interval_tip": "每次确认敲击后额外等待的游戏刻数",
   "notebot.ui.concurrent_tune": "并行调音数量",

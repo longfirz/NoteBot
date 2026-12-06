@@ -210,6 +210,7 @@ void NoteBotUI::syncMeteorSettingsFromConfig() {
     mMeteorUI->showNowPlaying = config.showNowPlaying;
     settings.playbackSpeed = config.playbackSpeed;
     settings.tuneIntervalTicks = config.tuneIntervalTicks;
+    settings.tuneClickDelayTicks = config.tuneClickDelayTicks;
     settings.concurrentTuneBlocks = config.concurrentTuneBlocks;
     settings.mode = config.mode == NoteBotConfig::NotebotMode::Manual ? 1 : 0;
     settings.playingMode = static_cast<int>(config.playingMode);
@@ -248,6 +249,7 @@ void NoteBotUI::applyMeteorSettings() {
     auto& config = mPlayer->getConfig();
     config.playbackSpeed = settings.playbackSpeed;
     config.tuneIntervalTicks = settings.tuneIntervalTicks;
+    config.tuneClickDelayTicks = settings.tuneClickDelayTicks;
     config.concurrentTuneBlocks = settings.concurrentTuneBlocks;
     config.mode = settings.mode == 1 ? NoteBotConfig::NotebotMode::Manual
                                       : NoteBotConfig::NotebotMode::Auto;

@@ -67,6 +67,7 @@ struct NoteBotConfig {
     // 播放配置
     float playbackSpeed = 1.0f;
     int tuneIntervalTicks = 0;
+    int tuneClickDelayTicks = 6; // base delay between tuning clicks (20 ticks = 1 second)
     int concurrentTuneBlocks = 1;
     bool polyphonic = true;
     bool autoRotate = true;

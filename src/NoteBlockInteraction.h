@@ -31,6 +31,8 @@ public:
     static bool playNoteBlock(LocalPlayer* player, const BlockPos& pos, bool swingArm = true);
 
     static int getNoteBlockPitch(BlockSource& blockSource, const BlockPos& pos);
+    // Raw pitch stored in the block entity (synced by the server), ignoring note events.
+    static int getBlockEntityPitch(BlockSource& blockSource, const BlockPos& pos);
 
     static bool isNoteBlock(BlockSource& blockSource, const BlockPos& pos);
 

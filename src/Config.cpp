@@ -96,6 +96,7 @@ bool sanitizeConfig(NoteBotConfig& cfg) {
     clampInt(cfg.checkNoteblocksDelay, 1, 100);
     clampFloat(cfg.playbackSpeed, 0.02f, 2.0f, defaults.playbackSpeed);
     clampInt(cfg.tuneIntervalTicks, 0, 20);
+    clampInt(cfg.tuneClickDelayTicks, 1, 60);
     clampInt(cfg.concurrentTuneBlocks, 1, 20);
     clampInt(cfg.keybinds.hotkey, 0, 255);
     clampInt(cfg.keybinds.playPause, 0, 255);

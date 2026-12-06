@@ -34,6 +34,8 @@
   "notebot.ui.general": "General",
   "notebot.ui.playback_speed": "Playback Speed",
   "notebot.ui.playback_speed_tip": "Playback speed during playing or previewing",
+  "notebot.ui.tune_click_delay": "Tune Click Delay (ticks)",
+  "notebot.ui.tune_click_delay_tip": "Minimum pause between tuning clicks, 20 ticks = 1 second. Raise it if notes get skipped (higher ping needs a higher value)",
   "notebot.ui.tune_interval": "Tune Interval (ticks)",
   "notebot.ui.tune_interval_tip": "Extra world ticks between confirmed tuning clicks (0 = fastest)",
   "notebot.ui.concurrent_tune": "Concurrent Tune Blocks",

@@ -244,6 +244,10 @@ void NotebotUi::drawModule() {
                 const auto tuneIntervalTip = translate("notebot.ui.tune_interval_tip",
                     "Extra world ticks between confirmed tuning clicks (0 = fastest).");
                 changed |= intRow(tuneInterval.c_str(),tuneIntervalTip.c_str(),settings.tuneIntervalTicks,defaults.tuneIntervalTicks,0,20,width);
+                const auto clickDelay = translate("notebot.ui.tune_click_delay", "Tune Click Delay (ticks)");
+                const auto clickDelayTip = translate("notebot.ui.tune_click_delay_tip",
+                    "Minimum pause between tuning clicks, 20 ticks = 1 second. Raise it if notes get skipped (higher ping needs a higher value).");
+                changed |= intRow(clickDelay.c_str(),clickDelayTip.c_str(),settings.tuneClickDelayTicks,defaults.tuneClickDelayTicks,1,60,width);
                 const auto concurrentTune = translate("notebot.ui.concurrent_tune", "Concurrent Tune Blocks");
                 const auto concurrentTuneTip = translate("notebot.ui.concurrent_tune_tip",
                     "Number of distinct note blocks adjusted simultaneously; overly high values may trigger anti-cheat.");
