@@ -1,4 +1,5 @@
 #include "NoteBotPlayer.h"
+#include "Main.h"
 #include "NBSDecoder.h"
 #include "NoteBlockInteraction.h"
 #include "ui/translation.h"
@@ -278,6 +279,7 @@ void NoteBotPlayer::prepareTuneTargets() {
     mTunePasses = 0;
     mTuneBackoff = 0;
     mAckLatency = 0;
+    mClickCooldown = 0;
     mTuneEventsSeen = false;
     mTunePlanReady = false;
     mIsPlaying = false;
@@ -299,6 +301,8 @@ bool NoteBotPlayer::refreshTuneTarget(TuneTarget& target, BlockSource& blockSour
     }
     mNoteBlockManager.updateNoteBlockPitch(target.pos, current);
     target.anchorPitch = current;
+    target.initialActorPitch = NoteBlockInteraction::getBlockEntityPitch(blockSource, target.pos);
+    target.actorLive = false;
     target.sent = 0;
     target.remainingHits = (target.targetPitch - current + 25) % 25;
     return true;
@@ -333,16 +337,25 @@ void NoteBotPlayer::tickTuning() {
     }
     auto& blockSource = player->getDimensionBlockSource();
 
+    if (mClickCooldown > 0) --mClickCooldown;
+
     // Server round-trips are slow and the observed pitch lags behind what we already sent. So the
     // remaining hits are computed from the hits WE sent (dead reckoning). The observed pitch is only
     // used (a) as an acknowledgement and (b) to re-anchor once the block has been quiet for a while.
     const int quietNeeded = std::max(6, 3 + 2 * mAckLatency);
     bool blockGone = false;
     auto settleTarget = [&](TuneTarget& target) -> bool {
-        const int observed = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
+        int observed = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
         if (observed < 0 || observed >= 25) {
             blockGone = true;
             return false;
+        }
+        // Once the block entity has been seen changing, it is the server's synced state and wins over
+        // note events (an event can describe a different pitch than what is actually stored).
+        const int actor = NoteBlockInteraction::getBlockEntityPitch(blockSource, target.pos);
+        if (actor >= 0 && actor < 25) {
+            if (actor != target.initialActorPitch) target.actorLive = true;
+            if (target.actorLive) observed = actor;
         }
         if (observed != target.lastPitch) {
             target.lastPitch = observed;
@@ -350,6 +363,13 @@ void NoteBotPlayer::tickTuning() {
             return false;
         }
         if (++target.stable < quietNeeded) return false;
+        if (mConfig.debugBlockEvents) {
+            NoteBot::getInstance().getSelf().getLogger().info(
+                "tune settle ({},{},{}): event={} actor={} live={} anchor={} sent={} -> using {} target={}",
+                target.pos.x, target.pos.y, target.pos.z,
+                NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos), actor, target.actorLive,
+                target.anchorPitch, target.sent, observed, target.targetPitch);
+        }
         mNoteBlockManager.updateNoteBlockPitch(target.pos, observed);
         target.anchorPitch = observed;
         target.sent = 0;
@@ -368,6 +388,10 @@ void NoteBotPlayer::tickTuning() {
             return;
         }
         const int expected = (target.anchorPitch + target.sent) % 25;
+        {
+            const int actor = NoteBlockInteraction::getBlockEntityPitch(blockSource, target.pos);
+            if (actor >= 0 && actor < 25 && actor != target.initialActorPitch) target.actorLive = true;
+        }
         // The client changes the block locally the instant we click (prediction), so a changed pitch
         // proves nothing. Only a real server note event counts as confirmation. If this server never
         // sends such events, fall back to the pitch but only after a safe minimum wait.
@@ -379,7 +403,7 @@ void NoteBotPlayer::tickTuning() {
             mAckLatency = (mAckLatency * 3 + target.verifyTicks) / 4;
             target.awaitingUpdate = false;
             target.retryCount = 0;
-            target.delay = std::max(mConfig.tuneIntervalTicks, 3) + mTuneBackoff + std::min(mAckLatency, 10);
+            target.delay = mConfig.tuneClickDelayTicks + mConfig.tuneIntervalTicks + mTuneBackoff + std::min(mAckLatency, 10);
             mNoteBlockManager.updateNoteBlockPitch(target.pos, observed);
             mNoteBlockManager.markNoteBlockHit(target.pos);
             continue;
@@ -473,6 +497,9 @@ void NoteBotPlayer::tickTuning() {
             continue;
         }
         if (pending >= limit) continue;
+        // Servers drop or mishandle bursts of interactions, which makes notes get skipped when many
+        // blocks are tuned at once. Pace clicks globally, no matter how many blocks run in parallel.
+        if (mClickCooldown > 0) continue;
         if (!mConfig.ignoreDistanceLimit) {
             // The server silently drops interactions beyond reach; wait for the player to come back.
             const Vec3 eye = player->getEyePos();
@@ -499,6 +526,7 @@ void NoteBotPlayer::tickTuning() {
             return;
         }
         target.eventSerialBefore = NoteBlockInteraction::noteEventSerial();
+        mClickCooldown = mConfig.tuneClickDelayTicks + mConfig.tuneIntervalTicks + mTuneBackoff + std::min(mAckLatency, 10);
         ++target.sent;
         target.remainingHits = (target.targetPitch - (target.anchorPitch + target.sent) % 25 + 25) % 25;
         target.awaitingUpdate = true;
