@@ -278,6 +278,7 @@ void NoteBotPlayer::prepareTuneTargets() {
     mTunePasses = 0;
     mTuneBackoff = 0;
     mAckLatency = 0;
+    mTuneEventsSeen = false;
     mTunePlanReady = false;
     mIsPlaying = false;
     mError.clear();
@@ -297,6 +298,8 @@ bool NoteBotPlayer::refreshTuneTarget(TuneTarget& target, BlockSource& blockSour
         return false;
     }
     mNoteBlockManager.updateNoteBlockPitch(target.pos, current);
+    target.anchorPitch = current;
+    target.sent = 0;
     target.remainingHits = (target.targetPitch - current + 25) % 25;
     return true;
 }
@@ -330,64 +333,86 @@ void NoteBotPlayer::tickTuning() {
     }
     auto& blockSource = player->getDimensionBlockSource();
 
-    // Each block has its own acknowledgement, cooldown and retry state.
+    // Server round-trips are slow and the observed pitch lags behind what we already sent. So the
+    // remaining hits are computed from the hits WE sent (dead reckoning). The observed pitch is only
+    // used (a) as an acknowledgement and (b) to re-anchor once the block has been quiet for a while.
+    const int quietNeeded = std::max(6, 3 + 2 * mAckLatency);
+    bool blockGone = false;
+    auto settleTarget = [&](TuneTarget& target) -> bool {
+        const int observed = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
+        if (observed < 0 || observed >= 25) {
+            blockGone = true;
+            return false;
+        }
+        if (observed != target.lastPitch) {
+            target.lastPitch = observed;
+            target.stable = 0;
+            return false;
+        }
+        if (++target.stable < quietNeeded) return false;
+        mNoteBlockManager.updateNoteBlockPitch(target.pos, observed);
+        target.anchorPitch = observed;
+        target.sent = 0;
+        target.remainingHits = (target.targetPitch - observed + 25) % 25;
+        target.resync = false;
+        return true;
+    };
+
+    // 1) Acknowledgements.
     for (auto& target : mTuneTargets) {
         if (!target.awaitingUpdate) continue;
-        int pitch = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
-        if (pitch == target.pitchBefore) {
-            if (const auto eventPitch = NoteBlockInteraction::noteEventPitch(
-                    target.pos, target.eventSerialBefore)) {
-                pitch = *eventPitch;
-            }
-        }
-        if (pitch < 0) {
+        const int observed = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
+        if (observed < 0) {
             mStage = Stage::Error;
             mError = ui::translate("notebot.error.block_disappeared", "Note block disappeared while tuning");
             return;
         }
-        if (pitch == target.pitchBefore) {
-            // Lag / server throttling: wait longer on each retry instead of aborting.
-            if (++target.verifyTicks >= 60 + 30 * target.retryCount) {
-                mTuneBackoff = std::min(mTuneBackoff + 1, 8);
-                target.awaitingUpdate = false;
-                // The earlier hit may still be in flight. Do NOT hit again right away (that would
-                // advance the note twice and skip past the target): wait quietly, then re-read.
-                target.needStable = true;
-                target.expectedPitch = -1;
-                target.lastPitch = -1;
-                target.stable = 0;
-                target.stableWait = 0;
-                if (target.retryCount++ < 5) {
-                    target.delay = 20 + 10 * target.retryCount;
-                } else {
-                    // Don't kill the whole run; the verify pass will give it another chance.
-                    target.failed = true;
-                    target.retryCount = 0;
-                }
-                continue;
-            }
+        const int expected = (target.anchorPitch + target.sent) % 25;
+        // The client changes the block locally the instant we click (prediction), so a changed pitch
+        // proves nothing. Only a real server note event counts as confirmation. If this server never
+        // sends such events, fall back to the pitch but only after a safe minimum wait.
+        const auto serverPitch = NoteBlockInteraction::noteEventPitch(target.pos, target.eventSerialBefore);
+        const bool serverAck = serverPitch && *serverPitch == expected;
+        const bool softAck = !mTuneEventsSeen && observed == expected && target.verifyTicks >= 10;
+        if (serverAck || softAck) {
+            if (serverAck) mTuneEventsSeen = true;
+            mAckLatency = (mAckLatency * 3 + target.verifyTicks) / 4;
+            target.awaitingUpdate = false;
+            target.retryCount = 0;
+            target.delay = std::max(mConfig.tuneIntervalTicks, 3) + mTuneBackoff + std::min(mAckLatency, 10);
+            mNoteBlockManager.updateNoteBlockPitch(target.pos, observed);
+            mNoteBlockManager.markNoteBlockHit(target.pos);
             continue;
         }
-        target.remainingHits = (target.targetPitch - pitch + 25) % 25;
-        target.retryCount = 0;
-        mNoteBlockManager.updateNoteBlockPitch(target.pos, pitch);
-        mNoteBlockManager.markNoteBlockHit(target.pos);
-        target.awaitingUpdate = false;
-        mAckLatency = (mAckLatency * 3 + target.verifyTicks) / 4;
-        target.needStable = true;
-        target.expectedPitch = pitch;
-        target.lastPitch = -1;
-        target.stable = 0;
-        target.stableWait = 0;
-        target.delay = std::max(mConfig.tuneIntervalTicks, 1) + mTuneBackoff + std::min(mAckLatency, 10);
+        if (++target.verifyTicks >= 60 + 30 * target.retryCount) {
+            // Outcome unknown (lag, dropped click, rollback). Never guess: wait for the block to go
+            // quiet, re-anchor on the real pitch, and only then continue.
+            mTuneBackoff = std::min(mTuneBackoff + 1, 8);
+            target.awaitingUpdate = false;
+            target.resync = true;
+            target.lastPitch = -1;
+            target.stable = 0;
+            if (target.retryCount++ >= 5) {
+                target.failed = true;
+                target.retryCount = 0;
+            }
+        }
     }
 
+    // 2) Verifying: everything must be quiet before we trust the observed pitches.
     if (mStage == Stage::Verifying) {
         if (--mVerifyDelay > 0) return;
-        if (!updateTuneTargets()) {
+        bool allQuiet = true;
+        for (auto& target : mTuneTargets) {
+            if (target.resync && !settleTarget(target)) allQuiet = false;
+        }
+        if (blockGone) {
             mStage = Stage::Error;
+            mError = ui::translate("notebot.error.mapped_block_unavailable",
+                "A mapped note block is no longer available");
             return;
         }
+        if (!allQuiet) return;
         mTuneIndex = 0;
         const bool done = std::all_of(mTuneTargets.begin(), mTuneTargets.end(),
                                      [](const TuneTarget& target) { return target.remainingHits == 0; });
@@ -411,7 +436,6 @@ void NoteBotPlayer::tickTuning() {
         for (auto& target : mTuneTargets) {
             target.failed = false;
             target.retryCount = 0;
-            target.needStable = false;
             target.delay = 0;
         }
         mStage = Stage::Tuning;
@@ -424,12 +448,26 @@ void NoteBotPlayer::tickTuning() {
         }
         mTunePlanReady = true;
     }
+
+    // 3) Send the next hit(s), based only on our own count.
     const int limit = std::clamp(mConfig.concurrentTuneBlocks, 1, 20);
     int pending = static_cast<int>(std::count_if(mTuneTargets.begin(), mTuneTargets.end(),
         [](const TuneTarget& target) { return target.awaitingUpdate; }));
     bool rotationSet = false;
     for (auto& target : mTuneTargets) {
-        if (target.awaitingUpdate || target.remainingHits == 0 || target.failed) continue;
+        if (target.awaitingUpdate || target.failed) continue;
+        if (target.resync) {
+            if (!settleTarget(target)) {
+                if (blockGone) {
+                    mStage = Stage::Error;
+                    mError = ui::translate("notebot.error.mapped_block_unavailable",
+                        "A mapped note block is no longer available");
+                    return;
+                }
+                continue;
+            }
+        }
+        if (target.remainingHits == 0) continue;
         if (target.delay > 0) {
             --target.delay;
             continue;
@@ -443,28 +481,12 @@ void NoteBotPlayer::tickTuning() {
             const float dz = std::max({float(target.pos.z) - eye.z, 0.0f, eye.z - float(target.pos.z + 1)});
             if (dx * dx + dy * dy + dz * dz > 25.0f) continue;
         }
-        if (target.needStable) {
-            // Only hit based on the server-confirmed pitch: it must match what the ack reported and
-            // stay unchanged for 2 consecutive reads. Otherwise a stale value makes us overshoot.
-            const int cur = NoteBlockInteraction::getNoteBlockPitch(blockSource, target.pos);
-            if (target.expectedPitch >= 0 && cur != target.expectedPitch && target.stableWait < 30) {
-                ++target.stableWait;
-                continue;
-            }
-            if (cur != target.lastPitch) {
-                target.lastPitch = cur;
-                target.stable = 0;
-            }
-            if (++target.stable < 2) continue;
-            target.needStable = false;
-        }
-        if (!refreshTuneTarget(target, blockSource)) {
+        if (!NoteBlockInteraction::isNoteBlock(blockSource, target.pos)) {
             mStage = Stage::Error;
+            mError = ui::translate("notebot.error.mapped_block_unavailable",
+                "A mapped note block is no longer available");
             return;
         }
-        if (target.remainingHits == 0) continue;
-        target.pitchBefore = mNoteBlockManager.getCachedPitch(target.pos);
-        target.eventSerialBefore = NoteBlockInteraction::noteEventSerial();
         if (mConfig.autoRotate && !rotationSet) {
             const auto rotation = NoteBlockInteraction::calculateRotation(player->getPosition(), target.pos);
             NoteBlockInteraction::setRenderRotation(player, rotation);
@@ -476,22 +498,30 @@ void NoteBotPlayer::tickTuning() {
                 "Could not interact with a note block for tuning");
             return;
         }
+        target.eventSerialBefore = NoteBlockInteraction::noteEventSerial();
+        ++target.sent;
+        target.remainingHits = (target.targetPitch - (target.anchorPitch + target.sent) % 25 + 25) % 25;
         target.awaitingUpdate = true;
         target.verifyTicks = 0;
         ++pending;
     }
     mTuneIndex = 0;
     while (mTuneIndex < mTuneTargets.size() &&
-           (mTuneTargets[mTuneIndex].remainingHits == 0 || mTuneTargets[mTuneIndex].failed) &&
-           !mTuneTargets[mTuneIndex].awaitingUpdate) {
+           !mTuneTargets[mTuneIndex].awaitingUpdate &&
+           (mTuneTargets[mTuneIndex].failed ||
+            (mTuneTargets[mTuneIndex].remainingHits == 0 && !mTuneTargets[mTuneIndex].resync))) {
         ++mTuneIndex;
     }
     if (mTuneIndex == mTuneTargets.size()) {
         mStage = Stage::Verifying;
         mVerifyDelay = std::max({1, mConfig.checkNoteblocksDelay, 5 + 2 * mAckLatency});
+        for (auto& target : mTuneTargets) {
+            target.resync = true;
+            target.lastPitch = -1;
+            target.stable = 0;
+        }
         return;
     }
-
 }
 
 void NoteBotPlayer::tick() {
